@@ -70,6 +70,18 @@ export class SignagePlayer {
             this.bannerTxt.textContent = text;
             this.bannerEl.classList.toggle('signage-hidden', !showBanner);
         }
+
+        // Si ya estaba reproduciendo (ej: vista /turnos o verificador en reposo),
+        // aplicar de inmediato la nueva lista o detener si quedó vacía
+        if (this.isPlaying) {
+            if (this.items.length === 0) {
+                this.stopImmediately();
+            } else {
+                this.currentIndex = 0;
+                this.playSessionId++;
+                this._playSlideAt(0, this.playSessionId);
+            }
+        }
     }
 
     /**

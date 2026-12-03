@@ -27,7 +27,8 @@
 const API_BASE_URL = (typeof window !== 'undefined' && window.location.origin) 
     ? `${window.location.origin}/api/v1` 
     : 'http://localhost:5020/api/v1';
-const SIGNAGE_API_URL = 'http://192.168.15.77:5030/api/v1/signage';
+const SIGNAGE_API_URL = (typeof window !== 'undefined' && localStorage.getItem('SIGNAGE_API_URL'))
+    || `http://${(typeof window !== 'undefined' && window.location.hostname) || 'localhost'}:5030/api/v1/signage`;
 const ENABLE_MOCK_DESC = false;
 
 // ── Estado Global ──────────────────────────────────────────────────────────────

@@ -18,7 +18,7 @@ import {
     pruneUnusedMedia
 } from './storage-idb.js';
 
-const DEFAULT_SIGNAGE_API = 'http://192.168.15.102:5030/api/v1/signage';
+const DEFAULT_SIGNAGE_API = `http://${(typeof window !== 'undefined' && window.location.hostname) || 'localhost'}:5030/api/v1/signage`;
 
 /**
  * Genera el manifiesto de demostración local (para validar Fase 1 sin depender del Proyecto 2).
@@ -94,7 +94,12 @@ export class SignageSyncClient {
      * @param {Function} [options.onManifestReady] Callback cuando hay una playlist lista en IndexedDB
      */
     constructor({ signageApiUrl, defaultTimeoutSec = 30, onManifestReady } = {}) {
-        this.signageApiUrl     = signageApiUrl || localStorage.getItem('SIGNAGE_API_URL') || DEFAULT_SIGNAGE_API;
+        const params = new URLSearchParams(window.location.search);
+        const urlSignage = params.get('signage');
+        if (urlSignage) {
+            localStorage.setItem('SIGNAGE_API_URL', urlSignage.replace(/\/+$/, ''));
+        }
+        this.signageApiUrl     = localStorage.getItem('SIGNAGE_API_URL') || signageApiUrl || DEFAULT_SIGNAGE_API;
         this.defaultTimeoutSec = defaultTimeoutSec;
         this.onManifestReady   = onManifestReady;
         this.deviceIp          = '127.0.0.1';
@@ -291,7 +296,10 @@ export class SignageSyncClient {
         if (this.eventSource || !window.EventSource) return;
 
         try {
-            const qs = new URLSearchParams({ ip: this.deviceIp });
+            const qs = new URLSearchParams({
+                ip: this.deviceIp,
+                ...(this.deviceCode ? { device_code: this.deviceCode } : {})
+            });
             this.eventSource = new EventSource(`${this.signageApiUrl}/stream?${qs.toString()}`);
 
             this.eventSource.addEventListener('sync_playlist', (ev) => {
