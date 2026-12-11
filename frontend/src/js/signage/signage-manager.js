@@ -34,10 +34,26 @@ export class SignageManager {
         this.syncClient = new SignageSyncClient({
             signageApiUrl,
             defaultTimeoutSec: this.overrideIdleSec || 30,
-            onManifestReady: (manifest) => this._handleManifestUpdate(manifest)
+            onManifestReady: (manifest) => this._handleManifestUpdate(manifest),
+            onAuthStateChange: (authInfo) => this._handleAuthChange(authInfo)
         });
 
         this._bindOverlayTouchEvents();
+    }
+
+    _handleAuthChange({ authorized, authStatus, pairingCode }) {
+        const ipEl = document.getElementById('device-ip');
+        if (!ipEl) return;
+        const baseIp = ipEl.dataset.rawIp || ipEl.textContent.split(' • ')[0];
+        ipEl.dataset.rawIp = baseIp;
+
+        if (!authorized && authStatus === 'pending' && pairingCode) {
+            ipEl.textContent = `${baseIp} • PIN CMS: ${pairingCode}`;
+        } else if (!authorized && authStatus === 'blocked') {
+            ipEl.textContent = `${baseIp} • Publicidad Bloqueada`;
+        } else {
+            ipEl.textContent = baseIp;
+        }
     }
 
     /**

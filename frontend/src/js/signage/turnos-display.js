@@ -75,6 +75,7 @@ class TurnosDisplayController {
         // Estado de turnos para detectar cambios y disparar alerta visual/sonora
         this.lastTicketsBySlug = {};
         this.isRapidColaOnline = false;
+        this.isDeviceAuthorized = true;
 
         // Estado Demo Local (cuando el servidor RapidCola no está alcanzable en pruebas)
         this.demoState = {
@@ -88,12 +89,14 @@ class TurnosDisplayController {
         this.statusBadgeEl = document.getElementById('rapidcola-status-badge');
         this.subtitleEl    = document.getElementById('turnos-zone-subtitle');
         this.queueHintEl   = document.getElementById('turnos-queue-hint');
+        this.authGateEl    = document.getElementById('turnos-auth-gate');
 
         this.player = new SignagePlayer();
         this.syncClient = new SignageSyncClient({
             signageApiUrl: localStorage.getItem('SIGNAGE_API_URL') || DEFAULT_SIGNAGE_API,
             defaultTimeoutSec: 0,
-            onManifestReady: (manifest) => this._onSignageManifestReady(manifest)
+            onManifestReady: (manifest) => this._onSignageManifestReady(manifest),
+            onAuthStateChange: (authInfo) => this._onAuthStateChange(authInfo)
         });
     }
 
@@ -109,9 +112,82 @@ class TurnosDisplayController {
         // 2. Iniciar reproductor multimedia Offline-First (IndexedDB) de forma continua
         await this.syncClient.init(detectedIp);
 
-        // 3. Iniciar ciclo de consulta de turnos RapidCola
-        await this.refreshQueueDisplay();
-        setInterval(() => this.refreshQueueDisplay(), this.pollIntervalMs);
+        // 3. Iniciar ciclo de consulta de turnos RapidCola (solo si el dispositivo está autorizado)
+        if (this.isDeviceAuthorized) {
+            await this.refreshQueueDisplay();
+        }
+        setInterval(() => {
+            if (this.isDeviceAuthorized) {
+                this.refreshQueueDisplay();
+            }
+        }, this.pollIntervalMs);
+    }
+
+    _onAuthStateChange({ authorized, authStatus, pairingCode, device }) {
+        const wasAuthorized = this.isDeviceAuthorized;
+        this.isDeviceAuthorized = Boolean(authorized);
+
+        if (!this.authGateEl) return;
+
+        if (authorized) {
+            this.authGateEl.style.display = 'none';
+            if (!wasAuthorized) {
+                this.refreshQueueDisplay();
+            }
+            return;
+        }
+
+        // Pausar cualquier publicidad previa y mostrar pantalla de autorización/bloqueo
+        this.player.stopImmediately();
+        this.authGateEl.style.display = 'flex';
+
+        const isBlocked = authStatus === 'blocked';
+        const titleEl   = document.getElementById('turnos-auth-title');
+        const descEl    = document.getElementById('turnos-auth-desc');
+        const pinBoxEl  = document.getElementById('turnos-auth-pin-box');
+        const pinEl     = document.getElementById('turnos-auth-pin');
+        const codeEl    = document.getElementById('turnos-auth-code');
+        const ipEl      = document.getElementById('turnos-auth-ip');
+        const hintEl    = document.getElementById('turnos-auth-live-hint');
+        const iconWrap  = document.getElementById('turnos-auth-icon-wrap');
+
+        if (codeEl) codeEl.textContent = device?.device_code || this.syncClient.deviceCode || 'AUTO';
+        if (ipEl) ipEl.textContent = device?.ip_address || this.syncClient.deviceIp || '--';
+
+        if (isBlocked) {
+            if (titleEl) titleEl.textContent = 'Dispositivo Bloqueado';
+            if (descEl) {
+                descEl.textContent =
+                    'El acceso de este navegador a la pantalla de turnos y contenido publicitario fue bloqueado desde el Servidor Central.';
+            }
+            if (pinBoxEl) pinBoxEl.style.display = 'none';
+            if (hintEl) {
+                hintEl.style.color = '#f87171';
+                hintEl.textContent = '✕ Acceso denegado por el Administrador';
+            }
+            if (iconWrap) {
+                iconWrap.style.background = 'rgba(239, 68, 68, 0.15)';
+                iconWrap.style.color = '#f87171';
+                iconWrap.style.borderColor = 'rgba(239, 68, 68, 0.35)';
+            }
+        } else {
+            if (titleEl) titleEl.textContent = 'Esperando Autorización del Servidor';
+            if (descEl) {
+                descEl.innerHTML =
+                    'Este navegador solicitó acceso a la pantalla de turnos. Autoriza este dispositivo desde el panel <strong>SignageHub CMS</strong> verificando el siguiente PIN:';
+            }
+            if (pinBoxEl) pinBoxEl.style.display = 'block';
+            if (pinEl) pinEl.textContent = pairingCode || '---';
+            if (hintEl) {
+                hintEl.style.color = '#34d399';
+                hintEl.textContent = '● Conectado en espera — la pantalla se activará sola al aprobarla';
+            }
+            if (iconWrap) {
+                iconWrap.style.background = 'rgba(245, 158, 11, 0.15)';
+                iconWrap.style.color = '#fbbf24';
+                iconWrap.style.borderColor = 'rgba(245, 158, 11, 0.35)';
+            }
+        }
     }
 
     async _fetchDeviceIp() {
@@ -143,6 +219,10 @@ class TurnosDisplayController {
     }
 
     _onSignageManifestReady(manifest) {
+        if (manifest?.authorized === false) {
+            this.player.stopImmediately();
+            return;
+        }
         // Si el Dashboard remoto especifica un departamento para esta pantalla y no fue forzado por URL
         const remoteDept = manifest?.device?.queue_department;
         if (!this.urlDept && remoteDept && remoteDept !== this.activeDept) {

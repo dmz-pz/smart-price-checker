@@ -19,6 +19,31 @@ import {
 } from './storage-idb.js';
 
 const DEFAULT_SIGNAGE_API = `http://${(typeof window !== 'undefined' && window.location.hostname) || 'localhost'}:5030/api/v1/signage`;
+const DEVICE_TOKEN_STORAGE_KEY = 'SIGNAGE_DEVICE_TOKEN';
+
+/**
+ * Genera o recupera un token criptográfico único por navegador (compatible con HTTP LAN en Orange Pi).
+ */
+function getOrCreateDeviceToken() {
+    try {
+        const existing = localStorage.getItem(DEVICE_TOKEN_STORAGE_KEY);
+        if (existing && existing.length >= 24) return existing;
+
+        const bytes = new Uint8Array(16);
+        if (window.crypto && window.crypto.getRandomValues) {
+            window.crypto.getRandomValues(bytes);
+        } else {
+            for (let i = 0; i < bytes.length; i++) {
+                bytes[i] = Math.floor(Math.random() * 256);
+            }
+        }
+        const token = 'dtk_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+        localStorage.setItem(DEVICE_TOKEN_STORAGE_KEY, token);
+        return token;
+    } catch (_) {
+        return '';
+    }
+}
 
 /**
  * Genera el manifiesto de demostración local (para validar Fase 1 sin depender del Proyecto 2).
@@ -93,7 +118,7 @@ export class SignageSyncClient {
      * @param {number} [options.defaultTimeoutSec] Segundos de inactividad por defecto (30s)
      * @param {Function} [options.onManifestReady] Callback cuando hay una playlist lista en IndexedDB
      */
-    constructor({ signageApiUrl, defaultTimeoutSec = 30, onManifestReady } = {}) {
+    constructor({ signageApiUrl, defaultTimeoutSec = 30, onManifestReady, onAuthStateChange } = {}) {
         const params = new URLSearchParams(window.location.search);
         const urlSignage = params.get('signage');
         if (urlSignage) {
@@ -102,8 +127,10 @@ export class SignageSyncClient {
         this.signageApiUrl     = localStorage.getItem('SIGNAGE_API_URL') || signageApiUrl || DEFAULT_SIGNAGE_API;
         this.defaultTimeoutSec = defaultTimeoutSec;
         this.onManifestReady   = onManifestReady;
+        this.onAuthStateChange = onAuthStateChange;
         this.deviceIp          = '127.0.0.1';
         this.deviceCode        = this._resolveDeviceCode();
+        this.deviceToken       = getOrCreateDeviceToken();
         this.eventSource       = null;
         this.isSyncing         = false;
         this.statusDotEl       = document.getElementById('signage-sync-dot');
@@ -134,10 +161,10 @@ export class SignageSyncClient {
     async init(detectedIp) {
         if (detectedIp) this.deviceIp = detectedIp;
 
-        // Paso 1: Arranque instantáneo desde IndexedDB si ya existe manifiesto previo
+        // Paso 1: Arranque instantáneo desde IndexedDB solo si el último estado guardado estaba autorizado
         try {
             const cachedManifest = await getStoredManifest();
-            if (cachedManifest?.playlist?.items?.length) {
+            if (cachedManifest?.authorized !== false && cachedManifest?.playlist?.items?.length) {
                 this._setSyncIndicator('local', `Playlist en caché local (${cachedManifest.playlist.name})`);
                 this.onManifestReady?.(cachedManifest);
             }
@@ -197,7 +224,8 @@ export class SignageSyncClient {
         try {
             const qs = new URLSearchParams({
                 ip: this.deviceIp,
-                ...(this.deviceCode ? { device_code: this.deviceCode } : {})
+                ...(this.deviceCode ? { device_code: this.deviceCode } : {}),
+                ...(this.deviceToken ? { device_token: this.deviceToken } : {})
             });
 
             const res = await fetch(`${this.signageApiUrl}/manifest?${qs.toString()}`, {
@@ -207,6 +235,37 @@ export class SignageSyncClient {
 
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const remoteManifest = await res.json();
+
+            // Si el dispositivo está pendiente de aprobación o bloqueado en el CMS:
+            // purgar caché publicitaria local y notificar a la vista sin activar modo demo.
+            if (remoteManifest?.authorized === false) {
+                await saveStoredManifest(remoteManifest);
+                await pruneUnusedMedia([]);
+                const isBlocked = remoteManifest.auth_status === 'blocked';
+                const pinText = remoteManifest.pairing_code ? ` (PIN: ${remoteManifest.pairing_code})` : '';
+                this._setSyncIndicator(
+                    isBlocked ? 'error' : 'syncing',
+                    isBlocked
+                        ? 'Dispositivo bloqueado por el Servidor Central'
+                        : `Esperando aprobación en Dashboard CMS${pinText}`
+                );
+                this.onAuthStateChange?.({
+                    authorized: false,
+                    authStatus: remoteManifest.auth_status || 'pending',
+                    pairingCode: remoteManifest.pairing_code || '',
+                    device: remoteManifest.device || null
+                });
+                this.onManifestReady?.(remoteManifest);
+                this.isSyncing = false;
+                return true;
+            }
+
+            this.onAuthStateChange?.({
+                authorized: true,
+                authStatus: 'approved',
+                pairingCode: remoteManifest?.pairing_code || '',
+                device: remoteManifest?.device || null
+            });
 
             if (!remoteManifest?.playlist?.items) {
                 this.isSyncing = false;
@@ -278,6 +337,7 @@ export class SignageSyncClient {
                 body: JSON.stringify({
                     ip_address: this.deviceIp,
                     device_code: this.deviceCode,
+                    device_token: this.deviceToken,
                     sync_status: syncStatus,
                     sync_progress: progress,
                     playlist_version: playlistVersion
@@ -298,7 +358,8 @@ export class SignageSyncClient {
         try {
             const qs = new URLSearchParams({
                 ip: this.deviceIp,
-                ...(this.deviceCode ? { device_code: this.deviceCode } : {})
+                ...(this.deviceCode ? { device_code: this.deviceCode } : {}),
+                ...(this.deviceToken ? { device_token: this.deviceToken } : {})
             });
             this.eventSource = new EventSource(`${this.signageApiUrl}/stream?${qs.toString()}`);
 
